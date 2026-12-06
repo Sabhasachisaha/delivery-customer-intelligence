@@ -1,0 +1,20 @@
+# Data (download from Kaggle instead of committing)
+data/
+*.csv
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Secrets
+*.json.key
+service-account*.json
+.env
+
+# OS
+.DS_Store
+Thumbs.db
