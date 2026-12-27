@@ -20,6 +20,8 @@ Every step is explained in plain language, so you can follow along even if you a
 - **Checked the data** for duplicates and missing values before building on it
 - **Measured the business**: headline KPIs, late deliveries by state and by seller, monthly trends
 - **Answered a key business question**: how late deliveries affect customer review scores
+- **Traced where delays come from** by timing each step of an order (payment, seller, carrier)
+- **Measured customer loyalty** with cohort retention analysis, and linked late first orders to customers not coming back
 
 ---
 
@@ -47,8 +49,8 @@ Kaggle CSVs ──► BigQuery (SQL) ──► Colab (PySpark, Python) ──►
 | 2 | Build the master table (one row per order) | ✅ Done |
 | 3 | Check the master table | ✅ Done |
 | 4 | Business metrics (KPIs, delays, reviews, trends) | ✅ Done |
-| 5 | Cohort and funnel analysis | ⏳ Next |
-| 6 | Customer features with PySpark | ⬜ |
+| 5 | Cohort and funnel analysis | ✅ Done |
+| 6 | Customer features with PySpark | ⏳ Next |
 | 7 | Customer segments (RFM + K-means + PCA) | ⬜ |
 | 8 | Customer lifetime value (BG/NBD + Gamma-Gamma) | ⬜ |
 | 9 | Late-delivery prediction model | ⬜ |
@@ -182,6 +184,43 @@ Now that the data is clean, Step 4 asks the questions a manager would ask first.
 
 ![Monthly trend in BigQuery](images/04e_monthly_trend.png)
 
+### Step 5: Cohort and funnel analysis
+
+Step 4 showed that late orders get bad reviews and few customers come back. Step 5 asks **where the delays come from** and **whether customers return**.
+
+#### 5a. Order funnel → [`sql/05a_order_funnel.sql`](sql/05a_order_funnel.sql)
+- **Why:** Every order goes through the same steps: placed → approved (payment OK) → handed to the carrier → delivered. A funnel shows how many orders make it through each step, and where they drop out.
+- **How it works:** Uses the raw `orders` table (all orders, including canceled ones), counts how many reached each step, and shows each step as a % of all placed orders.
+- **Helps later:** Becomes the funnel chart on the dashboard.
+
+![Order funnel in BigQuery](images/05a_order_funnel.png)
+
+#### 5b. Where does the time go? → [`sql/05b_funnel_timing.sql`](sql/05b_funnel_timing.sql)
+- **Why:** When an order is late, which step is slow: payment approval, the seller handing it to the carrier, or the carrier's trip? This tells the business who to fix, sellers or carriers.
+- **How it works:** For delivered orders, measures the time spent in each step and compares late orders with on-time orders. Rows with impossible dates are left out.
+- **Helps later:** The time for each step is a feature idea for the late-delivery model (Step 9).
+
+![Funnel timing in BigQuery](images/05b_funnel_timing.png)
+
+#### 5c. Cohort retention → [`sql/05c_cohort_retention.sql`](sql/05c_cohort_retention.sql)
+- **Why:** A *cohort* is a group of customers who made their first order in the same month. Following each group over time shows how many come back 1, 2, 3… months later. This is the standard way to measure customer loyalty.
+- **How it works:** Finds each customer's first order month, counts how many months after that each later order happened, and divides by the cohort size to get the % retained.
+- **Helps later:** Becomes the cohort heatmap on the dashboard (Step 10). The table is long, so 5d gives the short version.
+
+#### 5d. Retention summary → [`sql/05d_retention_summary.sql`](sql/05d_retention_summary.sql)
+- **Why:** Turns the long cohort table into one simple answer: on average, what % of new customers come back 1, 2, 3… months later?
+- **How it works:** Combines all cohorts. For each month, it only counts cohorts that have had enough time (a cohort that started in July 2018 can't be measured 6 months later, because the data ends in August 2018).
+- **Helps later:** This is the headline loyalty number, and the reason the CLTV step (Step 8) matters.
+
+![Retention summary in BigQuery](images/05d_retention_summary.png)
+
+#### 5e. Does a late first order stop customers coming back? → [`sql/05e_late_first_order_repeat.sql`](sql/05e_late_first_order_repeat.sql)
+- **Why:** Step 4d showed late orders get bad reviews. This checks the next question: if a customer's **first** order is late, are they less likely to order again?
+- **How it works:** Finds each customer's first order and their total number of orders, then compares customers whose first order was late vs. on time. Only first orders before June 2018 are used, so every customer had at least about 3 months to come back.
+- **Helps later:** Supports the business case for the late-delivery model (Step 9) and the CLTV analysis (Step 8).
+
+![Late first order vs. repeat purchase in BigQuery](images/05e_late_first_order_repeat.png)
+
 ---
 
 ## Key findings
@@ -232,6 +271,52 @@ Now that the data is clean, Step 4 asks the questions a manager would ask first.
 - **The biggest month was November 2017** (about 1.15 million BRL), likely Black Friday.
 - **Growth then levelled off** at about 1.0–1.1 million BRL per month through mid-2018.
 
+**Order funnel** (Step 5a)
+
+| Step | Orders | % of placed |
+|---|---|---|
+| Placed | 99,441 | 100% |
+| Approved (payment OK) | 99,281 | 99.84% |
+| Handed to carrier | 97,658 | 98.21% |
+| Delivered to customer | 96,476 | 97.02% |
+
+- **97% of orders reach the customer,** so the funnel itself is healthy. The real problem is *when* they arrive, not *whether* they arrive.
+- **The biggest drop is between approval and the carrier** (about 1,600 orders), meaning orders that were paid for but never shipped by the seller. Another ~1,200 were shipped but never recorded as delivered.
+
+**Where do late orders lose time?** (Step 5b)
+
+| Step | Late orders | On-time orders | Difference |
+|---|---|---|---|
+| Payment approval | 12.0 hours | 9.5 hours | +2.5 hours |
+| Seller → carrier | 5.6 days | 2.6 days | +3.0 days |
+| Carrier → customer | 27.9 days | 8.0 days | **+19.9 days** |
+| Total | 33.9 days | 11.0 days | +22.9 days |
+
+- **The carrier's trip is the main problem.** It accounts for about 20 of the 23 extra days on late orders.
+- **Sellers matter too.** Late orders also take twice as long to reach the carrier (5.6 vs 2.6 days), so slow sellers add to the delay.
+
+**Do customers come back?** (Step 5d)
+
+| Months after first order | % of customers who ordered again that month |
+|---|---|
+| 1 | 0.48% |
+| 2 | 0.34% |
+| 3 | 0.25% |
+| 6 | 0.23% |
+| 8 | 0.20% |
+
+- **Fewer than 1 in 200 customers return in the month after their first order,** and it drops further after that. Olist is almost entirely a one-purchase business.
+
+**Late first order vs. coming back** (Step 5e)
+
+| First order | Customers | First review | Ordered again |
+|---|---|---|---|
+| Late | 5,695 | 2.20 | 2.70% |
+| On time | 69,690 | 4.27 | 3.52% |
+
+- **Customers whose first order was late were about 23% less likely to order again** (2.70% vs 3.52%), and their first review was half as good (2.2 vs 4.3).
+- This shows a link, not proof that lateness *causes* customers to leave. The Experiment Lab project tests that with causal methods.
+
 *More findings are added as each step is finished.*
 
 ---
@@ -242,6 +327,7 @@ All SQL runs in **Google BigQuery**. Screenshots from the project are in [`image
 - [Row counts for all 9 tables](images/01_row_counts_result.png)
 - [Schema of the `orders_master` table](images/02_orders_master_schema.png)
 - Step 4 results: [KPIs](images/04a_overall_kpis.png) · [by state](images/04b_delay_by_state.png) · [by seller](images/04c_delay_by_seller.png) · [late vs. reviews](images/04d_late_vs_reviews.png) · [monthly trend](images/04e_monthly_trend.png)
+- Step 5 results: [order funnel](images/05a_order_funnel.png) · [funnel timing](images/05b_funnel_timing.png) · [retention summary](images/05d_retention_summary.png) · [late first order vs. repeat](images/05e_late_first_order_repeat.png)
 
 The Looker Studio dashboard link will be added in Step 10.
 
@@ -258,7 +344,7 @@ Python · SQL · Google BigQuery · PySpark · ETL and data pipelines · Data cl
 ```
 delivery-customer-intelligence/
 ├── README.md
-├── sql/            ← BigQuery queries, run in number order (01 → 04e)
+├── sql/            ← BigQuery queries, run in number order (01 → 05e)
 ├── images/         ← screenshots from BigQuery (and later the dashboard)
 ├── notebooks/      ← Colab notebooks (from Step 6)
 └── dashboard/      ← dashboard link and screenshots (Step 10)
