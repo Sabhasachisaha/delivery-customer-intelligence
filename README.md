@@ -22,6 +22,7 @@ Every step is explained in plain language, so you can follow along even if you a
 - **Answered a key business question**: how late deliveries affect customer review scores
 - **Traced where delays come from** by timing each step of an order (payment, seller, carrier)
 - **Measured customer loyalty** with cohort retention analysis, and linked late first orders to customers not coming back
+- **Built customer-level features with PySpark** (recency, frequency, spend, delivery experience) and saved them back to BigQuery
 
 ---
 
@@ -50,8 +51,8 @@ Kaggle CSVs ──► BigQuery (SQL) ──► Colab (PySpark, Python) ──►
 | 3 | Check the master table | ✅ Done |
 | 4 | Business metrics (KPIs, delays, reviews, trends) | ✅ Done |
 | 5 | Cohort and funnel analysis | ✅ Done |
-| 6 | Customer features with PySpark | ⏳ Next |
-| 7 | Customer segments (RFM + K-means + PCA) | ⬜ |
+| 6 | Customer features with PySpark | ✅ Done |
+| 7 | Customer segments (RFM + K-means + PCA) | ⏳ Next |
 | 8 | Customer lifetime value (BG/NBD + Gamma-Gamma) | ⬜ |
 | 9 | Late-delivery prediction model | ⬜ |
 | 10 | Looker Studio dashboard | ⬜ |
@@ -221,6 +222,48 @@ Step 4 showed that late orders get bad reviews and few customers come back. Step
 
 ![Late first order vs. repeat purchase in BigQuery](images/05e_late_first_order_repeat.png)
 
+### Step 6: Customer features with PySpark → [`notebooks/06_customer_features_pyspark.ipynb`](notebooks/06_customer_features_pyspark.ipynb)
+
+- **Why:** Steps 1–5 worked with **one row per order**. The next steps (customer segments and lifetime value) need **one row per customer**: how often they buy, how much they spend, how recently they bought, and how their deliveries went.
+- **How it works:** A Google Colab notebook that:
+  1. Reads `orders_master` from BigQuery
+  2. Loads it into **PySpark** (Apache Spark for Python)
+  3. Groups orders by customer and builds features, including the classic **RFM** features (Recency, Frequency, Monetary). It also uses a Spark **window function** to find each customer's most-used payment method.
+  4. Checks there is exactly one row per customer
+  5. Runs two **Spark SQL** queries for first insights
+  6. Saves the result back to BigQuery as a new table, `customer_features`
+- **Helps later:** `customer_features` is the input for Step 7 (segments) and Step 8 (CLTV).
+- **Why PySpark if the data is small?** About 96,000 orders would fit in pandas. PySpark is used because the same code runs on millions of rows across a cluster without changes.
+
+| Feature | Meaning |
+|---|---|
+| `recency_days` | Days since the customer's last order (RFM: R) |
+| `frequency` | Number of orders (RFM: F) |
+| `monetary` | Total amount spent in BRL (RFM: M) |
+| `avg_order_value` | Average spend per order |
+| `tenure_days` | Days between first and last order |
+| `is_repeat` | 1 if the customer ordered more than once |
+| `avg_delivery_days`, `pct_late`, `ever_late` | How their deliveries went |
+| `avg_review` | Their average review score |
+| `avg_freight`, `avg_items`, `avg_installments` | Shipping cost, basket size, payment plan |
+| `main_payment_type` | The payment method they used most |
+
+**Check: one row per customer, no duplicates**
+
+![Customer feature checks in Colab](images/06a_feature_checks.png)
+
+**Spark SQL: orders per customer**
+
+![Orders per customer in Spark SQL](images/06b_orders_per_customer.png)
+
+**Spark SQL: one-time vs. repeat customers**
+
+![One-time vs repeat customers in Spark SQL](images/06c_one_time_vs_repeat.png)
+
+**Saved back to BigQuery**
+
+![customer_features saved to BigQuery](images/06d_saved_to_bigquery.png)
+
 ---
 
 ## Key findings
@@ -317,6 +360,22 @@ Step 4 showed that late orders get bad reviews and few customers come back. Step
 - **Customers whose first order was late were about 23% less likely to order again** (2.70% vs 3.52%), and their first review was half as good (2.2 vs 4.3).
 - This shows a link, not proof that lateness *causes* customers to leave. The Experiment Lab project tests that with causal methods.
 
+**Customer features** (Step 6)
+
+- **93,350 customers, one row each, with no duplicates.**
+- **97.0% of customers ordered only once.** 2.8% ordered twice, and only 0.2% ordered 3 or more times. The most loyal customer placed 15 orders.
+- **The typical customer last ordered about 7 months before the end of the data** (median recency: 219 days) and spent about **108 BRL** in total (median).
+
+| Customer type | Customers | Avg total spend | Avg order value | Avg review | Ever had a late order |
+|---|---|---|---|---|---|
+| One-time | 90,549 | 160.76 BRL | 160.76 BRL | 4.15 | 6.8% |
+| Repeat | 2,801 | **308.59 BRL** | 145.87 BRL | 4.21 | 10.8% |
+
+- **Repeat customers are worth about twice as much** (309 vs 161 BRL), even though each of their orders is a bit smaller. Turning even a small share of one-time buyers into repeat buyers would raise revenue noticeably.
+- **Repeat customers are more likely to have had a late order** (10.8% vs 6.8%). That is expected: more orders mean more chances for one to be late.
+
+**What this means for Step 7:** spending is very uneven (median 108 BRL, but the top customer spent 13,664 BRL), and almost everyone has a frequency of 1. So before clustering, spending needs a log transform, and frequency alone can't separate customers well.
+
 *More findings are added as each step is finished.*
 
 ---
@@ -328,6 +387,7 @@ All SQL runs in **Google BigQuery**. Screenshots from the project are in [`image
 - [Schema of the `orders_master` table](images/02_orders_master_schema.png)
 - Step 4 results: [KPIs](images/04a_overall_kpis.png) · [by state](images/04b_delay_by_state.png) · [by seller](images/04c_delay_by_seller.png) · [late vs. reviews](images/04d_late_vs_reviews.png) · [monthly trend](images/04e_monthly_trend.png)
 - Step 5 results: [order funnel](images/05a_order_funnel.png) · [funnel timing](images/05b_funnel_timing.png) · [retention summary](images/05d_retention_summary.png) · [late first order vs. repeat](images/05e_late_first_order_repeat.png)
+- Step 6 (Colab + PySpark): [feature checks](images/06a_feature_checks.png) · [orders per customer](images/06b_orders_per_customer.png) · [one-time vs. repeat](images/06c_one_time_vs_repeat.png) · [saved to BigQuery](images/06d_saved_to_bigquery.png)
 
 The Looker Studio dashboard link will be added in Step 10.
 
@@ -346,7 +406,7 @@ delivery-customer-intelligence/
 ├── README.md
 ├── sql/            ← BigQuery queries, run in number order (01 → 05e)
 ├── images/         ← screenshots from BigQuery (and later the dashboard)
-├── notebooks/      ← Colab notebooks (from Step 6)
+├── notebooks/      ← Colab notebooks (PySpark from Step 6)
 └── dashboard/      ← dashboard link and screenshots (Step 10)
 ```
 
